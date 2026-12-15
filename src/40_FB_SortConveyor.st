@@ -6,13 +6,19 @@
    - 입출력 이름은 I/O 할당표(README)와 동일하다.
    - b접점 입력(PB_STOP, EMG_STOP, OL_OK)은 정상일 때 TRUE.
 
+   부품 FB 조립
+     Motor : FB_MotorRevFwd  컨베이어 모터 정/역 접촉기, 재기동 지연(READY)
+     Pusher: FB_Cylinder     B품 배출 푸셔, 전진/후진 리밋 타임아웃(FAULT)
+     Alarm : FB_AlarmMgr     알람 비트 래치, 부저, 리셋
+   이 FB는 라인 고유의 것(상태 머신, 제품 추적·분류, 입구 걸림 감시)만 가진다.
+
    스캔 처리 순서
-     1) 에지 검출 (리셋 버튼, 입구/분기 센서)
-     2) 감시 타이머 (직전 스캔의 상태·출력 기준)
-     3) 알람 검출 및 래치
-     4) 알람 리셋
-     5) 상태 머신 (STOP / RUN_FWD / RUN_REV / ALARM) + 분류 서브시퀀스
-     6) 출력 결정
+     1) 에지 검출 (입구/분기 센서)
+     2) 입구 걸림 감시 타이머 (직전 스캔의 상태 기준)
+     3) 알람 원인 수집 -> Alarm (래치·부저·리셋)
+     4) 상태 머신 (STOP / RUN_FWD / RUN_REV / ALARM) + 분류 서브시퀀스
+     5) Motor·Pusher 호출, 출력 결정
+   Motor.READY와 Pusher.FAULT는 직전 스캔 호출 결과를 읽는다.
    ===================================================================== *)
 FUNCTION_BLOCK FB_SortConveyor
 VAR_INPUT
@@ -61,71 +67,54 @@ VAR CONSTANT
     ALM_PUSH     : WORD := 16#0008; (* bit3 푸셔 리밋 타임아웃 *)
 END_VAR
 VAR
+    (* 부품 FB *)
+    Motor        : FB_MotorRevFwd;  (* 컨베이어 모터 *)
+    Pusher       : FB_Cylinder;     (* B품 배출 푸셔 *)
+    Alarm        : FB_AlarmMgr;     (* 알람 관리 *)
+    (* 라인 고유 *)
     SortStep     : INT := 0;    (* 분류 서브시퀀스 단계 *)
     FlagB        : BOOL;        (* 입구~분기 구간 제품이 B품인지 기억 *)
     FlagA        : BOOL;        (* 분기 위치에 A품이 들어와 있음 (하강 에지에서 카운트) *)
-    OldAlarm     : WORD;        (* 이번 스캔 검출 전 알람 코드 (새 알람 판별용) *)
-    ResetEdge    : R_TRIG;      (* 리셋 버튼 상승 에지 *)
     EntryEdge    : R_TRIG;      (* 입구 센서 상승 에지 *)
     DivertRise   : R_TRIG;      (* 분기 센서 상승 에지 *)
     DivertFall   : F_TRIG;      (* 분기 센서 하강 에지 *)
-    tmrRestart   : TON;         (* 모터 OFF 경과 시간 -> 재기동 허용 *)
     tmrJam       : TON;         (* 입구 센서 걸림 감시 *)
-    tmrPushExt   : TON;         (* 푸셔 전진 리밋 감시 *)
-    tmrPushRet   : TON;         (* 푸셔 후진 리밋 감시 *)
+    AlarmTrig    : WORD;        (* 이번 스캔에 발생 중인 알람 원인 *)
     StartOK      : BOOL;        (* 기동 조건 성립 *)
     CausesClear  : BOOL;        (* 모든 알람 원인 해소 *)
     NeedRelease  : BOOL;        (* 알람 후 기동 버튼 재입력 필요 *)
 END_VAR
 
 (* ---------- 1) 에지 검출: 상태와 무관하게 매 스캔 갱신 ---------- *)
-ResetEdge(CLK := PB_RESET);
 EntryEdge(CLK := SEN_ENTRY);
 DivertRise(CLK := SEN_DIVERT);
 DivertFall(CLK := SEN_DIVERT);
 
-(* ---------- 2) 감시 타이머 (직전 스캔의 상태·출력 기준) ---------- *)
-(* 정회전·역회전 접촉기가 모두 OFF인 시간. 전원 투입 직후에도 0.5 s 대기 *)
-tmrRestart(IN := NOT MC_FWD AND NOT MC_REV, PT := T_RESTART);
-(* 정회전 운전 중 입구 센서가 계속 ON = 제품 걸림 *)
+(* ---------- 2) 입구 걸림 감시: 정회전 운전 중 입구 센서가 계속 ON ---------- *)
 tmrJam(IN := (STATE = ST_RUN_FWD) AND SEN_ENTRY, PT := T_JAM);
-(* 솔레노이드 ON 후 전진 리밋 미도달 / OFF 후 후진 리밋 미도달 *)
-tmrPushExt(IN := (SortStep = SORT_PUSH) AND NOT LS_PUSH_EXT, PT := T_PUSH);
-tmrPushRet(IN := (SortStep = SORT_RETURN) AND NOT LS_PUSH_RET, PT := T_PUSH);
 
-(* ---------- 3) 알람 검출 및 래치 (원인이 사라져도 비트 유지) ---------- *)
-OldAlarm := ALARM_CODE;
+(* ---------- 3) 알람: 원인 수집 -> 래치·부저·리셋 ---------- *)
+AlarmTrig := 16#0000;
 IF NOT EMG_STOP THEN
-    ALARM_CODE := ALARM_CODE OR ALM_EMG;
+    AlarmTrig := AlarmTrig OR ALM_EMG;
 END_IF;
 IF NOT OL_OK THEN
-    ALARM_CODE := ALARM_CODE OR ALM_OL;
+    AlarmTrig := AlarmTrig OR ALM_OL;
 END_IF;
 IF tmrJam.Q THEN
-    ALARM_CODE := ALARM_CODE OR ALM_JAM;
+    AlarmTrig := AlarmTrig OR ALM_JAM;
 END_IF;
-IF tmrPushExt.Q OR tmrPushRet.Q THEN
-    ALARM_CODE := ALARM_CODE OR ALM_PUSH;
+IF Pusher.FAULT THEN
+    AlarmTrig := AlarmTrig OR ALM_PUSH;
 END_IF;
-(* 새 알람 비트가 생기면 부저 ON (확인 후 같은 원인이 계속돼도 다시 울리지 않음) *)
-IF (ALARM_CODE AND NOT OldAlarm) <> 0 THEN
-    BUZZER := TRUE;
-END_IF;
-
-(* ---------- 4) 알람 리셋 (리셋 버튼 상승 에지) ---------- *)
 CausesClear := EMG_STOP AND OL_OK AND NOT SEN_ENTRY AND LS_PUSH_RET;
-IF ResetEdge.Q THEN
-    BUZZER := FALSE;                (* 원인이 남아 있어도 부저는 정지 = 알람 확인 *)
-    IF CausesClear THEN
-        ALARM_CODE := 16#0000;
-        IF STATE = ST_ALARM THEN
-            STATE := ST_STOP;       (* 자동 재기동 없음: 기동 버튼 필요 *)
-        END_IF;
-    END_IF;
+Alarm(TRIG := AlarmTrig, CLEAR_OK := CausesClear, RESET := PB_RESET);
+IF Alarm.RESET_DONE AND (STATE = ST_ALARM) THEN
+    STATE := ST_STOP;               (* 자동 재기동 없음: 기동 버튼 필요 *)
 END_IF;
 
-(* ---------- 5) 상태 머신 ---------- *)
-IF ALARM_CODE <> 0 THEN
+(* ---------- 4) 상태 머신 ---------- *)
+IF Alarm.ACTIVE THEN
     STATE := ST_ALARM;              (* 어느 상태든 알람이 최우선 *)
 END_IF;
 
@@ -135,8 +124,8 @@ IF STATE = ST_STOP THEN
     IF NOT PB_START_FWD AND NOT PB_START_REV THEN
         NeedRelease := FALSE;
     END_IF;
-    StartOK := EMG_STOP AND OL_OK AND PB_STOP AND (ALARM_CODE = 0)
-               AND tmrRestart.Q AND NOT NeedRelease;
+    StartOK := EMG_STOP AND OL_OK AND PB_STOP AND NOT Alarm.ACTIVE
+               AND Motor.READY AND NOT NeedRelease;
     (* 정역 인터록: 같은 스캔에 둘 다 눌리면 어느 쪽도 기동 안 함 *)
     IF StartOK AND PB_START_FWD AND NOT PB_START_REV THEN
         STATE := ST_RUN_FWD;
@@ -210,14 +199,25 @@ IF STATE = ST_ALARM THEN
     NeedRelease := TRUE;            (* 리셋 후 기동 버튼을 다시 눌러야 기동 *)
 END_IF;
 
-(* ---------- 6) 출력 결정 ---------- *)
-MC_FWD     := (STATE = ST_RUN_FWD) AND (SortStep = SORT_IDLE);
-MC_REV     := (STATE = ST_RUN_REV) AND NOT MC_FWD;   (* 소프트웨어 상호 배타 *)
-SOL_PUSH   := (STATE = ST_RUN_FWD) AND (SortStep = SORT_PUSH);
+(* ---------- 5) 부품 FB 호출, 출력 결정 ---------- *)
+(* 분류 중(푸셔 동작 중)에는 컨베이어 일시 정지. 같은 방향 재가동은 지연 없음 *)
+Motor(CMD_FWD := (STATE = ST_RUN_FWD) AND (SortStep = SORT_IDLE),
+      CMD_REV := (STATE = ST_RUN_REV),
+      PERMIT  := EMG_STOP AND OL_OK AND NOT Alarm.ACTIVE,
+      T_RESTART := T_RESTART);
+(* 리밋 타임아웃 감시는 정회전 운전 중에만 (정지 상태에서는 감시 안 함) *)
+Pusher(CMD    := (STATE = ST_RUN_FWD) AND (SortStep = SORT_PUSH),
+       LS_EXT := LS_PUSH_EXT,
+       LS_RET := LS_PUSH_RET,
+       MON_EN := (STATE = ST_RUN_FWD),
+       T_MOVE := T_PUSH);
+
+MC_FWD     := Motor.MC_FWD;
+MC_REV     := Motor.MC_REV;
+SOL_PUSH   := Pusher.SOL;
 LAMP_RUN   := (STATE = ST_RUN_FWD) OR (STATE = ST_RUN_REV);
-LAMP_ALARM := ALARM_CODE <> 0;
-IF ALARM_CODE = 0 THEN
-    BUZZER := FALSE;
-END_IF;
+ALARM_CODE := Alarm.CODE;
+LAMP_ALARM := Alarm.ACTIVE;
+BUZZER     := Alarm.BUZZER;
 
 END_FUNCTION_BLOCK

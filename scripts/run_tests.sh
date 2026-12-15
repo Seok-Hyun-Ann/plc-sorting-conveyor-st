@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run_tests.sh - build the ST program with MATIEC (iec2c -> C -> gcc) and run
-# every ST scenario test in test/test_*.st. Same script locally (WSL/Linux) and in CI.
+# every ST test: scenario tests test/test_*.st, then function block unit tests
+# test/unit_*.st. Same script locally (WSL/Linux) and in CI.
 #
 #   bash scripts/run_tests.sh
 #
@@ -135,6 +136,7 @@ for f in "${all_src[@]}"; do
 done
 mapfile -t lib_files < <(sorted_glob "$ROOT"/test/lib/*.st)
 mapfile -t tests < <(sorted_glob "$ROOT"/test/test_*.st)
+mapfile -t units < <(sorted_glob "$ROOT"/test/unit_*.st)
 
 pass=0; fail=0
 
@@ -153,13 +155,13 @@ else
     fi
 fi
 
-# Step 2: every scenario = src POUs (without CONFIGURATION) + test/lib + one test file
-#         + a generated CONFIGURATION running the scenario PROGRAM every 10 ms.
+# Step 2: every scenario / unit test = src POUs (without CONFIGURATION) + test/lib
+#         + one test file + a generated CONFIGURATION running its PROGRAM every 10 ms.
 if [ ${#tests[@]} -eq 0 ]; then
     log "FAIL no test/test_*.st scenarios found"
     fail=$((fail + 1))
 fi
-for t in "${tests[@]}"; do
+for t in "${tests[@]}" "${units[@]}"; do
     name="$(basename "$t" .st)"
     dir="$BUILD_DIR/$name"; mkdir -p "$dir"; st="$dir/all.st"; : > "$st"; : > "$st.map"
     prog="$(sed 's/\r$//' "$t" | grep -oiE '^[[:space:]]*PROGRAM[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' | head -1 | awk '{print $2}')"
