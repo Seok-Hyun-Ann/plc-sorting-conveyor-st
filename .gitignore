@@ -1,0 +1,11 @@
+# build output of scripts/run_tests.sh (iec2c C files, binaries, logs)
+build/
+
+# matiec checkout, if MATIEC_HOME is pointed inside the repo
+matiec/
+.cache/
+
+# compiled objects
+*.o
+*.a
+*.exe

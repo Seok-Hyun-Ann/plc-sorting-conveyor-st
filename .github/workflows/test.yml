@@ -1,0 +1,41 @@
+name: ST tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # Keep in sync with MATIEC_COMMIT in scripts/run_tests.sh
+  MATIEC_COMMIT: dd35fae5004b5c678a8e31d0afe96fd504f7166b
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flex bison autoconf automake build-essential
+
+      - name: Cache matiec
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/matiec
+          key: matiec-${{ runner.os }}-${{ env.MATIEC_COMMIT }}-v1
+
+      - name: Build and run ST scenario tests
+        run: bash scripts/run_tests.sh
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: |
+            build/test_results.txt
+            build/*/run.log
+            build/*/compile.log
+          if-no-files-found: ignore
