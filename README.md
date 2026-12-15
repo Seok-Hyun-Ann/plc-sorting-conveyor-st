@@ -36,25 +36,7 @@
 
 ### 1.1 프로그램 구조 (FB 구조도)
 
-```mermaid
-flowchart TB
-    IN["입력 %IX 15점<br/>버튼·SS_AUTO·센서·리밋"] --> MAIN["PRG_Main<br/>I/O 주소 매핑만"]
-    MAIN --> OUT["출력 %QX / %QW<br/>MC_FWD·MC_REV·SOL_PUSH·램프·BUZZER·ALARM_CODE"]
-    subgraph LINE["Line : FB_SortConveyor"]
-        CORE["라인 고유 로직<br/>운전 모드·상태 머신·제품 추적·분류·입구 걸림 감시"]
-        MOTOR["Motor : FB_MotorRevFwd<br/>정역 모터"]
-        PUSHER["Pusher : FB_Cylinder<br/>단동 실린더"]
-        ALARM["Alarm : FB_AlarmMgr<br/>알람 관리"]
-        CORE -- "CMD_FWD, CMD_REV, PERMIT, T_RESTART" --> MOTOR
-        MOTOR -- "MC_FWD, MC_REV, READY" --> CORE
-        CORE -- "CMD, LS_EXT, LS_RET, MON_EN, T_MOVE" --> PUSHER
-        PUSHER -- "SOL, FAULT" --> CORE
-        CORE -- "TRIG(WORD), CLEAR_OK, RESET" --> ALARM
-        ALARM -- "CODE, ACTIVE, BUZZER, RESET_DONE" --> CORE
-    end
-    MAIN -- "입력 15개" --> CORE
-    CORE -- "출력 11개" --> MAIN
-```
+![FB 구조도: PRG_Main → FB_SortConveyor → FB_MotorRevFwd / FB_Cylinder / FB_AlarmMgr와 주요 신호](docs/img/fb-structure.png)
 
 `PRG_Main`은 주소만 연결하고, 제어 로직은 모두 `FB_SortConveyor` 안에 있습니다. 출력 11개에는 I/O 주소가 없는 모니터링 값 `CNT_A`, `CNT_B`, `STATE`가 포함됩니다. `Pusher.FAULT`는 알람 bit3, `Motor.READY`는 기동 조건(0.5 s 재기동 지연)으로 쓰입니다.
 
@@ -101,32 +83,9 @@ flowchart TB
 
 ### 3.1 운전 상태 전이
 
-```mermaid
-stateDiagram-v2
-    state "0 STOP" as STOP
-    state "1 RUN_FWD" as RUN_FWD
-    state "2 RUN_REV" as RUN_REV
-    state "3 MANUAL" as MANUAL
-    state "9 ALARM" as ALARM
+![운전 상태 전이도: STATE 0 STOP, 1 RUN_FWD, 2 RUN_REV, 3 MANUAL, 9 ALARM과 전이 조건](docs/img/state-transition.png)
 
-    [*] --> STOP
-    STOP --> RUN_FWD : PB_START_FWD 단독 + 기동 조건
-    RUN_FWD --> STOP : PB_STOP OFF
-    STOP --> RUN_REV : PB_START_REV 단독 + 기동 조건
-    RUN_REV --> STOP : PB_STOP OFF
-    STOP --> MANUAL : SS_AUTO OFF
-    RUN_FWD --> MANUAL : SS_AUTO OFF (즉시 정지)
-    RUN_REV --> MANUAL : SS_AUTO OFF (즉시 정지)
-    MANUAL --> STOP : SS_AUTO ON
-    STOP --> ALARM : 알람 비트 발생
-    RUN_FWD --> ALARM : 알람 비트 발생
-    RUN_REV --> ALARM : 알람 비트 발생
-    MANUAL --> ALARM : 알람 비트 발생
-    ALARM --> STOP : PB_RESET↑ + 원인 해소 + SS_AUTO ON
-    ALARM --> MANUAL : PB_RESET↑ + 원인 해소 + SS_AUTO OFF
-```
-
-알람은 어느 상태에서든 최우선이며, 알람 중에는 모드 스위치를 바꿔도 9 ALARM을 유지합니다. 전원 투입 시 SS_AUTO가 OFF면 첫 스캔에 바로 3 MANUAL이 됩니다.
+점선 틀은 자동 모드의 세 상태(0·1·2)이며, 틀에서 나가는 화살표는 세 상태 어디서든 같은 조건으로 일어나는 전이입니다. 우선순위는 알람 > 수동 > 자동이고, 알람 중에는 모드 스위치를 바꿔도 9 ALARM을 유지합니다. 전원 투입 시 0 STOP에서 시작하며, SS_AUTO가 OFF면 첫 스캔에 바로 3 MANUAL이 됩니다.
 
 | 현재 상태 | 조건 | 다음 상태 | 출력 |
 |---|---|---|---|
@@ -145,23 +104,7 @@ stateDiagram-v2
 
 ### 3.2 분류 서브시퀀스 (RUN_FWD에서만)
 
-```mermaid
-stateDiagram-v2
-    state "SORT_IDLE 컨베이어 운전 (MC_FWD ON)" as IDLE
-    state "SORT_PUSH 컨베이어 정지, SOL_PUSH ON" as PUSH
-    state "SORT_RETURN SOL_PUSH OFF (후진)" as RETURN
-
-    [*] --> IDLE : 정회전 기동
-    [*] --> PUSH : 정회전 기동 시 B플래그 ON + SEN_DIVERT ON
-    IDLE --> PUSH : SEN_DIVERT↑ + B플래그 ON
-    PUSH --> RETURN : LS_PUSH_EXT ON → CNT_B + 1, B플래그 해제
-    RETURN --> IDLE : LS_PUSH_RET ON → MC_FWD 재가동
-
-    note right of IDLE
-        SEN_ENTRY↑ 에서 B플래그 = SEN_TYPE_B
-        A품은 SEN_DIVERT↓ 에서 CNT_A + 1
-    end note
-```
+![분류 서브시퀀스: SORT_IDLE → SORT_PUSH → SORT_RETURN과 전이 조건](docs/img/sort-sequence.png)
 
 RUN_FWD를 벗어나면(정지·역회전·알람·수동) 단계는 SORT_IDLE로 돌아가고 SOL_PUSH가 꺼져 푸셔가 후진합니다.
 
@@ -325,6 +268,7 @@ TOTAL: 16 passed, 0 failed
 │   ├── test_08_mode_switch.st ~ test_12_switch_during_sort.st      # 운전 모드 시나리오
 │   ├── lib/                    # FB_Assert(판정), FB_CylinderSim(실린더 설비 모델)
 │   └── harness/main.c          # 가상 시간 스캔 루프 + PASS/FAIL 판정
+├── docs/img/                   # README 그림 (FB 구조도, 상태 전이도, 분류 서브시퀀스)
 ├── scripts/run_tests.sh        # 로컬·CI 공통 빌드/테스트 스크립트
 ├── .github/workflows/test.yml  # GitHub Actions
 ├── .gitignore / .gitattributes # 빌드 산출물 제외, 줄끝 LF 고정
