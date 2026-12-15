@@ -43,7 +43,7 @@ cyl(SOL := dut.SOL_PUSH, STUCK := FALSE, RET_LS_BROKEN := FALSE);
 dut(PB_START_FWD := iFwd, PB_START_REV := iRev, PB_STOP := iStop,
     EMG_STOP := iEmg, OL_OK := iOl, PB_RESET := iReset,
     SEN_ENTRY := iEntry, SEN_TYPE_B := iTypeB, SEN_DIVERT := iDivert,
-    LS_PUSH_EXT := cyl.LS_EXT, LS_PUSH_RET := cyl.LS_RET);
+    LS_PUSH_EXT := cyl.LS_EXT, LS_PUSH_RET := cyl.LS_RET, SS_AUTO := TRUE);
 
 (* ---------- 매 스캔 불변 조건 ---------- *)
 chk(ID := 901, OK := NOT (dut.MC_FWD AND dut.MC_REV));

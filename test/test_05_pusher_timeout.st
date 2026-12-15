@@ -52,7 +52,7 @@ cyl(SOL := dut.SOL_PUSH, STUCK := fStuck, RET_LS_BROKEN := fRetBroken);
 dut(PB_START_FWD := iFwd, PB_START_REV := iRev, PB_STOP := iStop,
     EMG_STOP := iEmg, OL_OK := iOl, PB_RESET := iReset,
     SEN_ENTRY := iEntry, SEN_TYPE_B := iTypeB, SEN_DIVERT := iDivert,
-    LS_PUSH_EXT := cyl.LS_EXT, LS_PUSH_RET := cyl.LS_RET);
+    LS_PUSH_EXT := cyl.LS_EXT, LS_PUSH_RET := cyl.LS_RET, SS_AUTO := TRUE);
 
 (* 하네스 쪽 관찰: B 파트에서 SOL ON/OFF 시각 기록 (판정 창 기준점) *)
 IF t >= 4800 THEN
