@@ -36,13 +36,27 @@
 
 ### 1.1 프로그램 구조 (FB 구조도)
 
+```mermaid
+flowchart TB
+    IN["입력 %IX 15점<br/>버튼·SS_AUTO·센서·리밋"] --> MAIN["PRG_Main<br/>I/O 주소 매핑만"]
+    MAIN --> OUT["출력 %QX / %QW<br/>MC_FWD·MC_REV·SOL_PUSH·램프·BUZZER·ALARM_CODE"]
+    subgraph LINE["Line : FB_SortConveyor"]
+        CORE["라인 고유 로직<br/>운전 모드·상태 머신·제품 추적·분류·입구 걸림 감시"]
+        MOTOR["Motor : FB_MotorRevFwd<br/>정역 모터"]
+        PUSHER["Pusher : FB_Cylinder<br/>단동 실린더"]
+        ALARM["Alarm : FB_AlarmMgr<br/>알람 관리"]
+        CORE -- "CMD_FWD, CMD_REV, PERMIT, T_RESTART" --> MOTOR
+        MOTOR -- "MC_FWD, MC_REV, READY" --> CORE
+        CORE -- "CMD, LS_EXT, LS_RET, MON_EN, T_MOVE" --> PUSHER
+        PUSHER -- "SOL, FAULT" --> CORE
+        CORE -- "TRIG(WORD), CLEAR_OK, RESET" --> ALARM
+        ALARM -- "CODE, ACTIVE, BUZZER, RESET_DONE" --> CORE
+    end
+    MAIN -- "입력 15개" --> CORE
+    CORE -- "출력 11개" --> MAIN
 ```
- PRG_Main (I/O 주소 매핑만, %IX / %QX / %QW)
-   └─ Line : FB_SortConveyor        라인 고유 로직: 운전 모드, 상태 머신, 제품 추적·분류, 입구 걸림 감시
-        ├─ Motor  : FB_MotorRevFwd   정역 모터     CMD_FWD, CMD_REV, PERMIT, T_RESTART -> MC_FWD, MC_REV, READY
-        ├─ Pusher : FB_Cylinder      단동 실린더   CMD, LS_EXT, LS_RET, MON_EN, T_MOVE -> SOL, FAULT
-        └─ Alarm  : FB_AlarmMgr      알람 관리     TRIG(WORD), CLEAR_OK, RESET -> CODE, ACTIVE, BUZZER, RESET_DONE
-```
+
+`PRG_Main`은 주소만 연결하고, 제어 로직은 모두 `FB_SortConveyor` 안에 있습니다. 출력 11개에는 I/O 주소가 없는 모니터링 값 `CNT_A`, `CNT_B`, `STATE`가 포함됩니다. `Pusher.FAULT`는 알람 bit3, `Motor.READY`는 기동 조건(0.5 s 재기동 지연)으로 쓰입니다.
 
 | FB | 맡는 일 (설비와 무관한 부품은 다른 라인에 그대로 재사용) |
 |---|---|
@@ -87,25 +101,32 @@
 
 ### 3.1 운전 상태 전이
 
+```mermaid
+stateDiagram-v2
+    state "0 STOP" as STOP
+    state "1 RUN_FWD" as RUN_FWD
+    state "2 RUN_REV" as RUN_REV
+    state "3 MANUAL" as MANUAL
+    state "9 ALARM" as ALARM
+
+    [*] --> STOP
+    STOP --> RUN_FWD : PB_START_FWD 단독 + 기동 조건
+    RUN_FWD --> STOP : PB_STOP OFF
+    STOP --> RUN_REV : PB_START_REV 단독 + 기동 조건
+    RUN_REV --> STOP : PB_STOP OFF
+    STOP --> MANUAL : SS_AUTO OFF
+    RUN_FWD --> MANUAL : SS_AUTO OFF (즉시 정지)
+    RUN_REV --> MANUAL : SS_AUTO OFF (즉시 정지)
+    MANUAL --> STOP : SS_AUTO ON
+    STOP --> ALARM : 알람 비트 발생
+    RUN_FWD --> ALARM : 알람 비트 발생
+    RUN_REV --> ALARM : 알람 비트 발생
+    MANUAL --> ALARM : 알람 비트 발생
+    ALARM --> STOP : PB_RESET↑ + 원인 해소 + SS_AUTO ON
+    ALARM --> MANUAL : PB_RESET↑ + 원인 해소 + SS_AUTO OFF
 ```
-                    PB_START_FWD 단독 + 기동 조건
-              ┌────────────────────────────────────►┌─────────────┐
-              │◄────────────────────────────────────│ 1 RUN_FWD   │
-              │            PB_STOP OFF               └─────────────┘
-         ┌─────────┐
-         │ 0 STOP  │       PB_START_REV 단독 + 기동 조건
-         └─────────┘──────────────────────────────►┌─────────────┐
-           ▲     ▲  ◄──────────────────────────────│ 2 RUN_REV   │
-           │     │         PB_STOP OFF              └─────────────┘
-           │     │
-           │     │  SS_AUTO ON                      ┌─────────────┐
-           │     └──────────────────────────────────│ 3 MANUAL    │◄── 0/1/2에서 SS_AUTO OFF (즉시)
-           │                                        └─────────────┘
-           │ PB_RESET ↑ + 모든 원인 해소 (SS_AUTO OFF면 3 MANUAL로)
-      ┌─────────┐
-      │ 9 ALARM │◄── 어느 상태에서든 알람 비트 발생 시 즉시
-      └─────────┘
-```
+
+알람은 어느 상태에서든 최우선이며, 알람 중에는 모드 스위치를 바꿔도 9 ALARM을 유지합니다. 전원 투입 시 SS_AUTO가 OFF면 첫 스캔에 바로 3 MANUAL이 됩니다.
 
 | 현재 상태 | 조건 | 다음 상태 | 출력 |
 |---|---|---|---|
@@ -123,6 +144,26 @@
 기동 버튼은 레벨 입력으로 처리하고, 상태 변수가 자기유지 역할을 합니다.
 
 ### 3.2 분류 서브시퀀스 (RUN_FWD에서만)
+
+```mermaid
+stateDiagram-v2
+    state "SORT_IDLE 컨베이어 운전 (MC_FWD ON)" as IDLE
+    state "SORT_PUSH 컨베이어 정지, SOL_PUSH ON" as PUSH
+    state "SORT_RETURN SOL_PUSH OFF (후진)" as RETURN
+
+    [*] --> IDLE : 정회전 기동
+    [*] --> PUSH : 정회전 기동 시 B플래그 ON + SEN_DIVERT ON
+    IDLE --> PUSH : SEN_DIVERT↑ + B플래그 ON
+    PUSH --> RETURN : LS_PUSH_EXT ON → CNT_B + 1, B플래그 해제
+    RETURN --> IDLE : LS_PUSH_RET ON → MC_FWD 재가동
+
+    note right of IDLE
+        SEN_ENTRY↑ 에서 B플래그 = SEN_TYPE_B
+        A품은 SEN_DIVERT↓ 에서 CNT_A + 1
+    end note
+```
+
+RUN_FWD를 벗어나면(정지·역회전·알람·수동) 단계는 SORT_IDLE로 돌아가고 SOL_PUSH가 꺼져 푸셔가 후진합니다.
 
 | 단계 | 동작 | 다음 단계로 가는 조건 |
 |---|---|---|
